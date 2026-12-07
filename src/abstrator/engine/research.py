@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -91,11 +92,11 @@ class ResearchEngine:
         self, concept: str, goal: str, lenses: tuple[Lens, ...], *, node_id: str = ""
     ) -> ResearchResult:
         result = ResearchResult()
-        pages_left = self.settings.max_pages_per_node
-        for lens in lenses:
+
+        async def _lens_task(lens: Lens) -> None:
             spec = LENS_SPECS.get(lens)
             if spec is None:
-                continue
+                return
             queries = [t.format(concept=concept) for t in spec.templates][:2]
             candidates: list[SearchResult] = []
             seen: set[str] = set()
@@ -122,6 +123,7 @@ class ResearchEngine:
             )
 
             snippets: list[tuple[str, Source, str]] = []
+            pages_left = self.settings.max_pages_per_node
             for hit in candidates:
                 if pages_left <= 0:
                     break
@@ -140,15 +142,17 @@ class ResearchEngine:
                 snippets.append((sid, self.registry.sources[sid], fetched.text))
 
             if not snippets:
-                continue
+                return
 
             try:
                 finding = await self._run_lens(concept, goal, lens, snippets)
             except Exception as exc:
                 log.warning("lente %s falhou em %s: %s", lens.value, concept, exc)
                 result.lens_errors[lens.value] = str(exc)
-                continue
+                return
             result.findings[lens] = finding
+
+        await asyncio.gather(*[_lens_task(lens) for lens in lenses])
         return result
 
     async def _run_lens(

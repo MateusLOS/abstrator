@@ -16,7 +16,13 @@ from .base import LLMError, LLMUsage, StructuredMixin
 log = logging.getLogger(__name__)
 
 _GLOBAL_SETTINGS = Path.home() / ".claude" / "settings.json"
-_hooks_lock = asyncio.Lock()
+
+# Protege acesso ao settings.json. Usamos um refcount em vez de mutex exclusivo
+# para permitir subprocessos concorrentes: hooks são zerados uma vez quando o
+# primeiro subprocess começa e restaurados quando o último termina.
+_hooks_meta_lock = asyncio.Lock()   # protege as variáveis abaixo
+_hooks_active: int = 0              # quantos subprocessos estão em andamento
+_hooks_saved: dict | None = None    # hooks originais salvos
 
 
 def resolve_claude(command: str) -> list[str]:
@@ -195,21 +201,30 @@ class ClaudeCodeCLIProvider(StructuredMixin):
         return json_text
 
     async def _spawn_no_hooks(self, argv: list[str], timeout: float) -> tuple[str, str, int]:
-        """Executa claude com hooks do ai-memory temporariamente desabilitados."""
-        async with _hooks_lock:
-            # Segunda verificação do budget após adquirir o lock: coroutines que
-            # passaram pelo ensure() antes e ficaram na fila do lock abordam aqui
-            # em vez de executar o subprocess com budget já expirado.
+        """Executa claude com hooks do ai-memory temporariamente desabilitados.
+
+        Usa refcount em vez de mutex exclusivo: hooks sao zerados na primeira
+        chamada e restaurados na ultima, permitindo subprocessos em paralelo.
+        """
+        global _hooks_active, _hooks_saved
+
+        async with _hooks_meta_lock:
             if self._budget is not None:
                 self._budget.ensure()
-            original = _read_hooks()
-            if original is not None:
-                _write_hooks({})
-            try:
-                return await self._spawn(argv, timeout)
-            finally:
-                if original is not None:
-                    _write_hooks(original)
+            if _hooks_active == 0:
+                _hooks_saved = _read_hooks()
+                if _hooks_saved is not None:
+                    _write_hooks({})
+            _hooks_active += 1
+
+        try:
+            return await self._spawn(argv, timeout)
+        finally:
+            async with _hooks_meta_lock:
+                _hooks_active -= 1
+                if _hooks_active == 0 and _hooks_saved is not None:
+                    _write_hooks(_hooks_saved)
+                    _hooks_saved = None
 
     async def _spawn(self, argv: list[str], timeout: float) -> tuple[str, str, int]:
         if argv[0].lower().endswith((".cmd", ".bat")):
