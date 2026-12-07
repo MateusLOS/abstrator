@@ -81,6 +81,25 @@ def _format_response(run: Run) -> str:
                 seen_tool.add(t.name)
                 tools.append(t)
 
+    # Fallback narrativo: exibe meaning/practice quando arrays estruturados estão vazios
+    if not best_practices and not expert_views and not advanced_methods and not tools:
+        narrative_nodes = [
+            n for n in run.ordered_nodes()
+            if n.analysis.meaning or n.analysis.practice
+        ]
+        if narrative_nodes:
+            lines.append("## Análise disponível")
+            lines.append("")
+            for node in narrative_nodes[:6]:
+                a = node.analysis
+                lines.append(f"### {node.concept}")
+                if a.meaning:
+                    lines.append(a.meaning)
+                if a.practice:
+                    lines.append("")
+                    lines.append(f"**Na prática:** {a.practice}")
+                lines.append("")
+
     if best_practices:
         lines.append("## Boas práticas")
         lines.append("")

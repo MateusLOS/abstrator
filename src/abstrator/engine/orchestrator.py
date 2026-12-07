@@ -225,6 +225,13 @@ class Orchestrator:
                 root.analysis.open_questions.append(text)
         root.analysis.fit_to_goal = root.analysis.fit_to_goal or intent.goal
 
+        # Fallback: usa análise do primeiro nó com conteúdo quando root não completou
+        if not summary and not root.analysis.meaning and not root.analysis.practice:
+            for nid in run.learning_path:
+                node = self.nodes.get(nid)
+                if node and (node.analysis.meaning or node.analysis.practice):
+                    summary = node.analysis.meaning or node.analysis.practice
+                    break
         run.summary = summary or root.analysis.meaning or root.analysis.practice or query
         run.recommendations = recommendations
         run.budget = self.budget.snapshot()
